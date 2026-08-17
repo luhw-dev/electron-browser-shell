@@ -100,6 +100,45 @@ export class PopupView extends EventEmitter {
   private async load(url: string): Promise<void> {
     const win = this.browserWindow!
 
+    // Chrome sizes popups from the FIRST layout, before the extension's JS can
+    // react to the viewport. Emulate it: measure at dom-ready, when only the
+    // static CSS has applied. An explicit width/height on html/body that
+    // differs from the viewport is the popup's declared size (Proton Pass:
+    // html/body at 600x430 via CSS vars).
+    win.webContents.once('dom-ready', async () => {
+      if (this.destroyed || !this.hidden) return
+      try {
+        const size = await win.webContents.executeJavaScript(
+          `((${() => {
+            const px = (v: string) => {
+              const n = Math.ceil(parseFloat(v) || 0)
+              return n > 0 ? n : 0
+            }
+            const de = document.documentElement
+            const body = document.body
+            const widths = [
+              px(getComputedStyle(de).width),
+              body ? px(getComputedStyle(body).width) : 0,
+            ].filter((n) => n && n !== innerWidth)
+            const heights = [
+              px(getComputedStyle(de).height),
+              body ? px(getComputedStyle(body).height) : 0,
+            ].filter((n) => n && n !== innerHeight)
+            return {
+              width: widths.length ? Math.min(...widths) : 0,
+              height: heights.length ? Math.min(...heights) : 0,
+            }
+          }})())`,
+        )
+        if (this.destroyed || !this.hidden) return
+        if (size?.width && size?.height) {
+          this.setSize(size)
+          this.updatePosition()
+          this.show()
+        }
+      } catch {}
+    })
+
     try {
       await win.webContents.loadURL(url)
     } catch (e) {
@@ -109,8 +148,65 @@ export class PopupView extends EventEmitter {
     if (this.destroyed) return
 
     if (this.usingPreferredSize) {
-      // Set small initial size so the preferred size grows to what's needed
-      this.setSize({ width: PopupView.BOUNDS.minWidth, height: PopupView.BOUNDS.minHeight })
+      // Lay out at max size while hidden and let preferred-size events SHRINK
+      // the window to fit. Starting at min size breaks responsive extensions:
+      // they see a 25px viewport, switch to a fluid/compact layout (width:
+      // 100%), and then the preferred size never reports the real dimensions
+      // (seen with Proton Pass, which declares html/body at 600x430 but locks
+      // to the viewport when it looks tiny).
+      this.setSize({ width: PopupView.BOUNDS.maxWidth, height: PopupView.BOUNDS.maxHeight })
+
+      // Fallback: if no preferred-size event fires, measure the document.
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      if (this.destroyed) return
+
+      if (this.hidden) {
+        const win = this.browserWindow
+        if (win && !win.webContents.isDestroyed()) {
+          try {
+            const size = await win.webContents.executeJavaScript(
+              `((${() => {
+                // Laid out at max bounds. An explicit CSS size on html/body
+                // (differing from the viewport) is the document's real size;
+                // otherwise fall back to the union of the body's children.
+                const de = document.documentElement
+                const body = document.body
+                const px = (v: string) => {
+                  const n = Math.ceil(parseFloat(v) || 0)
+                  return n > 0 ? n : 0
+                }
+                const widths = [
+                  px(getComputedStyle(de).width),
+                  body ? px(getComputedStyle(body).width) : 0,
+                ].filter((n) => n && n !== innerWidth)
+                const heights = [
+                  px(getComputedStyle(de).height),
+                  body ? px(getComputedStyle(body).height) : 0,
+                ].filter((n) => n && n !== innerHeight)
+                let ux = 0
+                let uy = 0
+                if (body) {
+                  for (const el of Array.from(body.children)) {
+                    const r = el.getBoundingClientRect()
+                    ux = Math.max(ux, r.right)
+                    uy = Math.max(uy, r.bottom)
+                  }
+                }
+                return {
+                  width: widths.length ? Math.min(...widths) : Math.ceil(ux) || innerWidth,
+                  height: heights.length ? Math.min(...heights) : Math.ceil(uy) || innerHeight,
+                }
+              }})())`,
+            )
+            if (this.destroyed) return
+            if (size?.width) {
+              this.setSize(size)
+              this.updatePosition()
+            }
+          } catch {}
+        }
+        this.show()
+      }
     } else {
       // Set large initial size to avoid overflow
       this.setSize({ width: PopupView.BOUNDS.maxWidth, height: PopupView.BOUNDS.maxHeight })
@@ -271,6 +367,13 @@ export class PopupView extends EventEmitter {
   private updatePreferredSize = (event: Electron.Event, size: Electron.Size) => {
     d('updatePreferredSize', size)
     this.usingPreferredSize = true
+
+    // A degenerate preferred size before first reveal is layout noise (the
+    // document hasn't painted real content yet) — sizing to it would trap
+    // responsive extensions in a tiny viewport. Let dom-ready/fallback
+    // measurement reveal the popup instead.
+    if (this.hidden && (size.width < 50 || size.height < 50)) return
+
     this.setSize(size)
     this.updatePosition()
 
