@@ -1,6 +1,30 @@
 import { ExtensionContext } from '../context'
 import { ExtensionEvent } from '../router'
 
+// Whether a granted host pattern covers a requested one. Chrome's contains()
+// does pattern subset matching, not literal comparison — an extension holding
+// the all-hosts https pattern already has access to any specific https origin.
+function originCovers(granted: string, requested: string): boolean {
+  if (granted === '<all_urls>') return true
+  if (granted === requested) return true
+  const parse = (pattern: string) => {
+    const match = /^(\*|[a-z][a-z0-9+.-]*):\/\/(\*|(?:\*\.)?[^/*]+)(\/.*)?$/.exec(pattern)
+    if (!match) return null
+    return { scheme: match[1], host: match[2], path: match[3] || '/*' }
+  }
+  const g = parse(granted)
+  const r = parse(requested)
+  if (!g || !r) return false
+  const schemeOk =
+    g.scheme === '*' ? ['http', 'https', '*'].includes(r.scheme) : g.scheme === r.scheme
+  const hostOk =
+    g.host === '*' ||
+    g.host === r.host ||
+    (g.host.startsWith('*.') && (r.host === g.host.slice(2) || r.host.endsWith(g.host.slice(1))))
+  const pathOk = g.path === '/*' || g.path === r.path
+  return schemeOk && hostOk && pathOk
+}
+
 /**
  * This is a very basic implementation of the permissions API. Likely
  * more work will be needed to integrate with the native permissions.
@@ -52,7 +76,9 @@ export class PermissionsAPI {
         )
       : true
     const hasOrigins = permissions.origins
-      ? permissions.origins.every((origin) => currentPermissions.origins.includes(origin))
+      ? permissions.origins.every((origin) =>
+          currentPermissions.origins.some((granted) => originCovers(granted, origin)),
+        )
       : true
     return hasPermissions && hasOrigins
   }
