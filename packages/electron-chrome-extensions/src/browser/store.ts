@@ -96,7 +96,9 @@ export class ExtensionStore extends EventEmitter {
 
     const activeTab = this.getActiveTabFromWebContents(tab)
     if (!activeTab) {
-      this.setActiveTab(tab)
+      // bookkeeping interno: NÃO notificar o impl — senão registrar uma aba
+      // (ex.: pré-carregar uma suspensa) vira "ativação" espúria no browser
+      this.setActiveTab(tab, false)
     }
 
     this.emit('tab-added', tab)
@@ -171,7 +173,7 @@ export class ExtensionStore extends EventEmitter {
     return win ? this.getActiveTabFromWindow(win) : undefined
   }
 
-  setActiveTab(tab: Electron.WebContents) {
+  setActiveTab(tab: Electron.WebContents, notifyImpl = true) {
     const win = this.tabToWindow.get(tab)
     if (!win) {
       throw new Error('Active tab has no parent window')
@@ -184,7 +186,7 @@ export class ExtensionStore extends EventEmitter {
     if (tab.id !== prevActiveTab?.id) {
       this.emit('active-tab-changed', tab, win)
 
-      if (typeof this.impl.selectTab === 'function') {
+      if (notifyImpl && typeof this.impl.selectTab === 'function') {
         this.impl.selectTab(tab, win)
       }
     }

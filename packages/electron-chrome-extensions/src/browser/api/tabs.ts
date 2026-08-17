@@ -89,7 +89,12 @@ export class TabsAPI {
     })
 
     this.onCreated(tabId)
-    this.onActivated(tabId)
+
+    // Only announce activation when this tab actually is the active one —
+    // apps add background tabs too (session restore, hover preloading), and
+    // announcing those as activated forces a spurious tab switch.
+    const activeTab = this.ctx.store.getActiveTabFromWebContents(tab)
+    if (activeTab === tab) this.onActivated(tabId)
 
     d(`Observing tab[${tabId}][${tab.getType()}] ${tab.getURL()}`)
   }
