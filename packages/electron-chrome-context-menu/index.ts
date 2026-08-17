@@ -20,6 +20,11 @@ const LABELS = {
   addToDictionary: 'Add to dictionary',
   exitFullScreen: 'Exit full screen',
   emoji: 'Emoji',
+  saveLinkAs: 'Save link as…',
+  saveImageAs: 'Save image as…',
+  saveVideoAs: 'Save video as…',
+  saveAudioAs: 'Save audio as…',
+  copyImage: 'Copy image',
 }
 
 const getBrowserWindowFromWebContents = (webContents: Electron.WebContents) => {
@@ -57,6 +62,9 @@ interface ChromeContextMenuOptions {
     params: Electron.ContextMenuParams,
   ) => void
 
+  /** Handler for saving a URL to disk. Defaults to webContents.downloadURL. */
+  onSave?: (url: string, params: Electron.ContextMenuParams) => void
+
   /** Chrome extension menu items. */
   extensionMenuItems?: MenuItem[]
 
@@ -93,6 +101,13 @@ export const buildChromeContextMenu = (opts: ChromeContextMenuOptions): Menu => 
     })
     appendSeparator()
     append({
+      label: labels.saveLinkAs,
+      click: () => {
+        if (opts.onSave) opts.onSave(params.linkURL, params)
+        else webContents.downloadURL(params.linkURL)
+      },
+    })
+    append({
       label: labels.copyAddress('link'),
       click: () => {
         clipboard.writeText(params.linkURL)
@@ -107,6 +122,24 @@ export const buildChromeContextMenu = (opts: ChromeContextMenuOptions): Menu => 
         openLink(params.srcURL, 'default', params)
       },
     })
+    append({
+      label:
+        params.mediaType === 'image'
+          ? labels.saveImageAs
+          : params.mediaType === 'video'
+            ? labels.saveVideoAs
+            : labels.saveAudioAs,
+      click: () => {
+        if (opts.onSave) opts.onSave(params.srcURL, params)
+        else webContents.downloadURL(params.srcURL)
+      },
+    })
+    if (params.mediaType === 'image') {
+      append({
+        label: labels.copyImage,
+        click: () => webContents.copyImageAt(params.x, params.y),
+      })
+    }
     append({
       label: labels.copyAddress(params.mediaType),
       click: () => {
