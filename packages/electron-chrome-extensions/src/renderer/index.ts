@@ -694,26 +694,33 @@ export const injectExtensionAPIs = () => {
       },
     }
 
-    // Initialize APIs
+    // Initialize APIs.
+    //
+    // Electron's native bindings define some APIs on `chrome` as
+    // NON-CONFIGURABLE data properties. That breaks two things Chrome allows:
+    // 1. our factories can't redefine those APIs on the same object, and
+    // 2. extensions that wrap the globals in a Proxy (Proton Pass) hit the JS
+    //    proxy invariant and throw TypeError on property access.
+    // Chrome exposes these as configurable lazy getters, so nothing there is
+    // non-configurable. Reproduce that by building a fresh, fully-configurable
+    // object and swapping the globals to it.
+    const enriched: any = {}
+    for (const key of Object.keys(chrome)) {
+      try {
+        enriched[key] = (chrome as any)[key]
+      } catch {}
+    }
+
     Object.keys(apiDefinitions).forEach((key: any) => {
-      // Isolate each API factory: a poisoned native binding (eg. an unknown
-      // manifest permission like 'privacy' failing API creation) must not
-      // prevent the remaining APIs from being injected. Without this, one bad
-      // factory left chrome.permissions undefined and crashed extension
-      // service workers on startup (seen with Proton Pass).
       try {
         const apiName: keyof typeof chrome = key
-        const baseApi = chrome[apiName] as any
+        const baseApi = enriched[apiName]
         const api = apiDefinitions[apiName]!
 
         // Allow APIs to opt-out of being available in this context.
         if (api.shouldInject && !api.shouldInject()) return
 
-        Object.defineProperty(chrome, apiName, {
-          value: api.factory(baseApi),
-          enumerable: true,
-          configurable: true,
-        })
+        enriched[apiName] = api.factory(baseApi)
       } catch (error) {
         console.error(`injectExtensionAPIs: failed to inject chrome.${key}`, error)
       }
@@ -722,27 +729,22 @@ export const injectExtensionAPIs = () => {
     // Remove access to internals
     delete (globalThis as any).electron
 
-    // Electron exposes a partial `browser` namespace in extension contexts
-    // (10 keys vs chrome's full surface — no permissions, windows, etc).
-    // Modern extensions like Proton Pass use `browser.*` without a polyfill
-    // and crash on the gaps. Mirror every chrome API the alias is missing.
-    ;(globalThis as any).__crxInjected = true
-    const browserAlias = (globalThis as any).browser
-    if (browserAlias && typeof browserAlias === 'object') {
-      for (const key of Object.keys(chrome)) {
-        if (!(key in browserAlias)) {
-          try {
-            Object.defineProperty(browserAlias, key, {
-              value: (chrome as any)[key],
-              enumerable: true,
-              configurable: true,
-            })
-          } catch {}
-        }
+    // Swap both globals to the enriched, configurable surface. `browser` is
+    // otherwise a partial native alias missing most APIs.
+    for (const globalName of ['chrome', 'browser']) {
+      try {
+        Object.defineProperty(globalThis, globalName, {
+          value: enriched,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+      } catch {
+        try {
+          ;(globalThis as any)[globalName] = enriched
+        } catch {}
       }
     }
-
-    Object.freeze(chrome)
 
     void 0 // no return
   }
