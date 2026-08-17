@@ -368,11 +368,13 @@ export class PopupView extends EventEmitter {
     d('updatePreferredSize', size)
     this.usingPreferredSize = true
 
-    // A degenerate preferred size before first reveal is layout noise (the
-    // document hasn't painted real content yet) — sizing to it would trap
-    // responsive extensions in a tiny viewport. Let dom-ready/fallback
-    // measurement reveal the popup instead.
+    // A degenerate preferred size is layout noise (transient reflow, content
+    // not painted yet) — sizing to it would trap responsive extensions in a
+    // tiny viewport (Proton Pass renders as a ~50px sliver otherwise). Before
+    // first reveal, let dom-ready/fallback measurement handle it; after
+    // reveal, ignore implausibly small shrink events.
     if (this.hidden && (size.width < 50 || size.height < 50)) return
+    if (!this.hidden && (size.width < 150 || size.height < 100)) return
 
     this.setSize(size)
     this.updatePosition()
