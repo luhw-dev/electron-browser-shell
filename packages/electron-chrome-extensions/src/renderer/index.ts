@@ -524,9 +524,12 @@ export const injectExtensionAPIs = () => {
         factory: (base) => {
           const local = base && base.local
 
-          // chrome.storage.session implementation backed by the main process.
-          // Electron does not natively support chrome.storage.session.
-          const session = {
+          // chrome.storage.session: prefer the NATIVE implementation when the
+          // runtime has one (Electron 43+ does — it's what service workers,
+          // where this injection never runs, already use). Overriding it here
+          // would split popup and SW into two different stores, breaking
+          // session restore in extensions like Proton Pass.
+          const session = (base && base.session) || {
             onChanged: new ExtensionEvent('storage.session.onChanged'),
             get: invokeExtension('storage.session.get'),
             set: invokeExtension('storage.session.set'),
@@ -538,9 +541,10 @@ export const injectExtensionAPIs = () => {
             QUOTA_BYTES: 10485760,
           }
 
-          // Make storage.onChanged subscribe to storage.session.onChanged too.
+          // Make storage.onChanged subscribe to storage.session.onChanged too
+          // (only when using the polyfill; native session already participates).
           const onChanged = base.onChanged as chrome.storage.StorageChangedEvent | undefined
-          if (onChanged) {
+          if (onChanged && !(base && base.session)) {
             type StorageChangeRecord = Record<string, chrome.storage.StorageChange>
             type StorageCallback = (
               changes: StorageChangeRecord,
@@ -555,7 +559,7 @@ export const injectExtensionAPIs = () => {
               const hasListeners = onChanged.hasListeners()
               if (!hasListeners) {
                 sessionListener = (changes: StorageChangeRecord) => callback(changes, 'session')
-                session.onChanged.addListener(sessionListener)
+                ;(session.onChanged as any).addListener(sessionListener)
               }
 
               originalAddListener(callback)
@@ -568,7 +572,7 @@ export const injectExtensionAPIs = () => {
               // Disconnect from additional onChanged listeners.
               const hasListeners = onChanged.hasListeners()
               if (!hasListeners && sessionListener) {
-                session.onChanged.removeListener(sessionListener)
+                ;(session.onChanged as any).removeListener(sessionListener)
                 sessionListener = undefined
               }
             }
@@ -725,6 +729,30 @@ export const injectExtensionAPIs = () => {
         console.error(`injectExtensionAPIs: failed to inject chrome.${key}`, error)
       }
     })
+
+    // Events Electron declares but fails to construct (webRequest):
+    // give them no-op stubs so extension code survives addListener calls.
+    const noopEvent = () => ({
+      addListener: () => {},
+      removeListener: () => {},
+      hasListener: () => false,
+      hasListeners: () => false,
+    })
+    if (enriched.webRequest) {
+      for (const n of [
+        'onBeforeRequest',
+        'onBeforeSendHeaders',
+        'onSendHeaders',
+        'onHeadersReceived',
+        'onAuthRequired',
+        'onResponseStarted',
+        'onBeforeRedirect',
+        'onCompleted',
+        'onErrorOccurred',
+      ]) {
+        if (!enriched.webRequest[n]) enriched.webRequest[n] = noopEvent()
+      }
+    }
 
     // Remove access to internals
     delete (globalThis as any).electron
